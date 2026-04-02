@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Three.js Donut</title>
+  <style>
+    :root {
+      --bg: #e6b4c1;
+    }
+
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      font-family: "Trebuchet MS", "Segoe UI", sans-serif;
+    }
+
+    #scene {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+
+  <script src="lib/three.js"></script>
+  <script src="lib/OrbitControls.js"></script>
+  <script src="lib/dat.gui.js"></script>
+  <script>
+    const canvas = document.querySelector("#scene");
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.gammaOutput = true;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color("#e6b4c1");
+
+    const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 100);
+    camera.position.set(0, 2.1, 7.8);
+
+    const controls = new THREE.OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.enablePan = false;
+    controls.enableZoom = true;
+    controls.zoomSpeed = 1.0;
+    controls.minDistance = 4.8;
+    controls.maxDistance = 13;
+    controls.autoRotate = true;
+    controls.autoRotateSpeed = 1.75;
+    controls.target.set(0, 0, 0);
+
+    const hemi = new THREE.HemisphereLight("#fff4fa", "#b67890", 0.9);
+    scene.add(hemi);
+
+    const keyLight = new THREE.DirectionalLight("#fff2e4", 1.45);
+    keyLight.position.set(4, 6, 5);
+    scene.add(keyLight);
+
+    const fillLight = new THREE.DirectionalLight("#ffd3e0", 0.65);
+    fillLight.position.set(-4, 2, -3);
+    scene.add(fillLight);
+
+    const donut = new THREE.Group();
+    scene.add(donut);
+
+    const doughGeometry = new THREE.TorusBufferGeometry(2.18, 0.92, 72, 220);
+    const doughPos = doughGeometry.attributes.position;
+    const doughNormal = doughGeometry.attributes.normal;
+
+    for (let i = 0; i < doughPos.count; i++) {
+      const x = doughPos.getX(i);
+      const y = doughPos.getY(i);
+      const z = doughPos.getZ(i);
+      const nx = doughNormal.getX(i);
+      const ny = doughNormal.getY(i);
+      const nz = doughNormal.getZ(i);
+
+      const grain = Math.sin(x * 2.8) * Math.sin(y * 3.2) * Math.sin(z * 3.1) * 0.05;
+      doughPos.setXYZ(i, x + nx * grain, y + ny * grain, z + nz * grain);
+    }
+    doughGeometry.computeVertexNormals();
+
+    const doughMaterial = new THREE.MeshStandardMaterial({
+      color: "#b77745",
+      roughness: 0.84,
+      metalness: 0.05
+    });
+
+    const doughMesh = new THREE.Mesh(doughGeometry, doughMaterial);
+    donut.add(doughMesh);
+
+    const icingGroup = new THREE.Group();
+    icingGroup.position.z = 0.12;
+    donut.add(icingGroup);
+
+    const icingGeometry = new THREE.TorusBufferGeometry(2.12, 0.62, 60, 240);
+    const icingPos = icingGeometry.attributes.position;
+    const icingNormal = icingGeometry.attributes.normal;
+
+    for (let i = 0; i < icingPos.count; i++) {
+      const x = icingPos.getX(i);
+      const y = icingPos.getY(i);
+      const z = icingPos.getZ(i);
+      const nx = icingNormal.getX(i);
+      const ny = icingNormal.getY(i);
+      const nz = icingNormal.getZ(i);
+
+      const ripple = Math.sin(x * 3.5 + z * 2.1) * Math.cos(y * 5.6) * 0.028;
+      const sag = z < 0 ? z * 0.09 : 0;
+      icingPos.setXYZ(i, x + nx * ripple, y + ny * ripple, z + nz * ripple + sag);
+    }
+    icingGeometry.computeVertexNormals();
+
+    const icingMaterial = new THREE.MeshStandardMaterial({
+      color: "#ea67b4",
+      roughness: 0.36,
+      metalness: 0.08
+    });
+    const drizzleMaterial = new THREE.MeshStandardMaterial({
+      color: "#d454a4",
+      roughness: 0.48,
+      metalness: 0.04,
+      transparent: true,
+      opacity: 0.84
+    });
+
+    const icingMesh = new THREE.Mesh(icingGeometry, icingMaterial);
+    icingGroup.add(icingMesh);
+
+    const drizzleGroup = new THREE.Group();
+    icingGroup.add(drizzleGroup);
+
+    const drizzleStemGeometry = new THREE.CylinderBufferGeometry(0.028, 0.02, 1, 10);
+    const drizzleTopGeometry = new THREE.SphereBufferGeometry(0.056, 12, 10);
+    const drizzleDropGeometry = new THREE.SphereBufferGeometry(0.06, 12, 10);
+    const drizzlePuddleGeometry = new THREE.SphereBufferGeometry(0.07, 10, 8);
+
+    function clearDrizzle() {
+      for (let i = drizzleGroup.children.length - 1; i >= 0; i--) {
+        const child = drizzleGroup.children[i];
+        drizzleGroup.remove(child);
+      }
+    }
+
+    function buildDrizzle(count) {
+      clearDrizzle();
+
+      for (let i = 0; i < count; i++) {
+        const angle = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.25;
+        const outer = Math.random() > 0.28;
+        const radius = outer
+          ? 2.64 + (Math.random() - 0.5) * 0.13
+          : 1.54 + (Math.random() - 0.5) * 0.1;
+        const length = 0.2 + Math.random() * 0.52;
+
+        const drip = new THREE.Group();
+        drip.position.set(
+          Math.cos(angle) * radius,
+          Math.sin(angle) * radius,
+          0.06 + Math.random() * 0.04
+        );
+        drip.rotation.z = angle + Math.PI * 0.5 + (Math.random() - 0.5) * 0.24;
+
+        const topBlob = new THREE.Mesh(drizzleTopGeometry, drizzleMaterial);
+        const topScale = 0.7 + Math.random() * 0.45;
+        topBlob.scale.set(topScale, topScale * (0.8 + Math.random() * 0.2), 0.7 + Math.random() * 0.35);
+        drip.add(topBlob);
+
+        const stem = new THREE.Mesh(drizzleStemGeometry, drizzleMaterial);
+        stem.rotation.x = Math.PI * 0.5;
+        stem.scale.set(0.64 + Math.random() * 0.34, length, 0.64 + Math.random() * 0.32);
+        stem.position.z = -length * 0.44;
+        drip.add(stem);
+
+        const drop = new THREE.Mesh(drizzleDropGeometry, drizzleMaterial);
+        const dropScale = 0.52 + Math.random() * 0.38;
+        drop.scale.set(dropScale, dropScale * (0.85 + Math.random() * 0.2), dropScale * (1.1 + Math.random() * 0.75));
+        drop.position.z = -length * 0.92;
+        drip.add(drop);
+
+        drizzleGroup.add(drip);
+      }
+
+      const puddles = Math.floor(count * 0.45);
+      for (let i = 0; i < puddles; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const radius = 1.5 + Math.random() * 1.1;
+        const puddle = new THREE.Mesh(drizzlePuddleGeometry, drizzleMaterial);
+        puddle.position.set(
+          Math.cos(angle) * radius,
+          Math.sin(angle) * radius,
+          0.16 + Math.random() * 0.03
+        );
+        puddle.scale.set(
+          1 + Math.random() * 1.5,
+          0.8 + Math.random() * 1.2,
+          0.34 + Math.random() * 0.34
+        );
+        puddle.rotation.z = Math.random() * Math.PI * 2;
+        drizzleGroup.add(puddle);
+      }
+    }
+
+    const sprinkleGroup = new THREE.Group();
+    icingGroup.add(sprinkleGroup);
+
+    const sprinkleCount = 420;
+    const sprinkleGeometry = new THREE.CylinderGeometry(0.02, 0.02, 0.22, 6);
+    const palette = ["#65d85a", "#4ec2ff", "#ffec4f", "#ff5f85", "#ffffff", "#f77b2e"];
+
+    const normal = new THREE.Vector3();
+    const tanU = new THREE.Vector3();
+    const tanV = new THREE.Vector3();
+    const dir = new THREE.Vector3();
+    const up = new THREE.Vector3(0, 1, 0);
+    const quat = new THREE.Quaternion();
+    const R = 2.12;
+    const r = 0.62;
+
+    for (let i = 0; i < sprinkleCount; i++) {
+      const u = Math.random() * Math.PI * 2;
+      const v = Math.random() * Math.PI * 0.92 + 0.04;
+
+      const cosU = Math.cos(u);
+      const sinU = Math.sin(u);
+      const cosV = Math.cos(v);
+      const sinV = Math.sin(v);
+
+      const x = (R + r * cosV) * cosU;
+      const y = (R + r * cosV) * sinU;
+      const z = r * sinV;
+
+      normal.set(cosU * cosV, sinU * cosV, sinV).normalize();
+      tanU.set(-sinU, cosU, 0).normalize();
+      tanV.set(-cosU * sinV, -sinU * sinV, cosV).normalize();
+
+      dir.copy(tanU).multiplyScalar((Math.random() - 0.5) * 1.2);
+      dir.addScaledVector(tanV, (Math.random() - 0.5) * 1.1);
+      dir.addScaledVector(normal, 0.32);
+      dir.normalize();
+
+      const sprinkleMat = new THREE.MeshStandardMaterial({
+        color: palette[(Math.random() * palette.length) | 0],
+        roughness: 0.35,
+        metalness: 0.05
+      });
+      const sprinkle = new THREE.Mesh(sprinkleGeometry, sprinkleMat);
+      sprinkle.position.set(
+        x + normal.x * 0.045,
+        y + normal.y * 0.045,
+        z + normal.z * 0.045 + 0.12
+      );
+      quat.setFromUnitVectors(up, dir);
+      sprinkle.quaternion.copy(quat);
+      sprinkle.scale.set(1, 0.78 + Math.random() * 0.7, 1);
+      sprinkleGroup.add(sprinkle);
+    }
+
+    const settings = {
+      background: "#e6b4c1",
+      donutColor: "#b77745",
+      icingColor: "#ea67b4",
+      drizzleAmount: 34,
+      autoSpin: true
+    };
+
+    function syncIcingAndDrizzleColor(icingHex) {
+      icingMaterial.color.set(icingHex);
+      const drizzleColor = new THREE.Color(icingHex);
+      drizzleColor.offsetHSL(0, -0.08, -0.12);
+      drizzleMaterial.color.copy(drizzleColor);
+    }
+
+    syncIcingAndDrizzleColor(settings.icingColor);
+    buildDrizzle(settings.drizzleAmount);
+
+    const gui = new dat.GUI({ width: 280 });
+    gui.addColor(settings, "background").name("Background").onChange((value) => {
+      scene.background = new THREE.Color(value);
+      document.documentElement.style.setProperty("--bg", value);
+    });
+    gui.addColor(settings, "donutColor").name("Donut Color").onChange((value) => {
+      doughMaterial.color.set(value);
+    });
+    gui.addColor(settings, "icingColor").name("Icing Color").onChange((value) => {
+      syncIcingAndDrizzleColor(value);
+    });
+    gui.add(settings, "drizzleAmount", 14, 70, 1).name("Drizzle Amount").onFinishChange((value) => {
+      buildDrizzle(value);
+    });
+    gui.add(settings, "autoSpin").name("Auto Spin").onChange((value) => {
+      controls.autoRotate = value;
+    });
+
+    donut.rotation.set(-0.45, 0.5, 0.14);
+
+    const clock = new THREE.Clock();
+    function animate() {
+      const t = clock.getElapsedTime();
+      donut.position.y = Math.sin(t * 1.2) * 0.04;
+      donut.rotation.y += 0.0045;
+
+      controls.update();
+      renderer.render(scene, camera);
+      requestAnimationFrame(animate);
+    }
+    animate();
+
+    window.addEventListener("resize", () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+  </script>
+</body>
+</html>
