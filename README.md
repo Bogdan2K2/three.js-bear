@@ -2,12 +2,6 @@
 
 An interactive 3D donut built with Three.js, custom geometry tweaks, colorful sprinkles, and live controls powered by dat.GUI.
 
-## Screenshots
-
-![Donut preview 1](assets/screenshot-1.png)
-![Donut preview 2](assets/screenshot-2.png)
-![Donut preview 3](assets/screenshot-3.png)
-
 ## Features
 
 - Real-time orbit controls and optional auto-spin
