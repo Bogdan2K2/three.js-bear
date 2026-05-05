@@ -53,12 +53,14 @@
   <canvas id="scene"></canvas>
   <div id="hint">
     <b>Bear Controls</b>
-    W/S: Move | A/D: Turn | Space: Jump | 1: Idle | 2: Wave | 3: Dance | Q/E: Camera Zoom
+    W/S: Move | A/D: Turn | Click Ground: Move | Space: Jump | 1: Idle | 2: Wave | 3: Dance | Q/E: Camera Zoom
   </div>
 
   <script src="lib/three.js"></script>
   <script src="lib/OrbitControls.js"></script>
+  <script src="lib/SimpleOBJLoader.js"></script>
   <script src="lib/dat.gui.js"></script>
+  <script src="assets/campfire-fallback.js"></script>
   <script>
     const canvas = document.querySelector("#scene");
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
@@ -115,13 +117,49 @@
     keyLight.target = lightTarget;
     const keyLightOffset = new THREE.Vector3(8, 13, 6);
 
+    const RIVER_HALF_WIDTH = 1.85;
+    const RIVER_BANK_WIDTH = 5.2;
+    const RIVER_SEGMENTS = 18;
+    const RIVER_BED_DEPTH = 1.22;
+    const RIVER_WATER_DEPTH = 0.54;
+    const RIVER_BANK_LIFT = 0.22;
+
+    function clamp01(value) {
+      return Math.max(0, Math.min(1, value));
+    }
+
+    function smoothstep(edge0, edge1, value) {
+      const t = clamp01((value - edge0) / (edge1 - edge0));
+      return t * t * (3 - 2 * t);
+    }
+
+    function getRiverCenterZ(x) {
+      return -4.6 + Math.sin(x * 0.052) * 3.4 + Math.sin(x * 0.018 + 1.7) * 1.8;
+    }
+
+    function getRiverDistance(x, z) {
+      return z - getRiverCenterZ(x);
+    }
+
+    function getRiverInfluence(x, z) {
+      const distance = Math.abs(getRiverDistance(x, z));
+      return 1 - smoothstep(RIVER_HALF_WIDTH, RIVER_BANK_WIDTH, distance);
+    }
+
+    function isInRiverOrBank(x, z, padding) {
+      return Math.abs(getRiverDistance(x, z)) < RIVER_BANK_WIDTH + padding;
+    }
+
     function getGroundHeight(x, z) {
       const broad = Math.sin(x * 0.07) * Math.cos(z * 0.065) * 0.46;
       const ridges = Math.sin((x + z) * 0.11) * 0.22;
       const detail =
         Math.sin(x * 0.31 + z * 0.18) * 0.05 +
         Math.cos(z * 0.27 - x * 0.2) * 0.04;
-      return broad + ridges + detail;
+      const riverDistance = Math.abs(getRiverDistance(x, z));
+      const riverCut = getRiverInfluence(x, z) * RIVER_BED_DEPTH;
+      const bankLift = Math.exp(-Math.pow((riverDistance - RIVER_HALF_WIDTH - 0.55) / 1.35, 2)) * RIVER_BANK_LIFT;
+      return broad + ridges + detail - riverCut + bankLift;
     }
 
     function fract(value) {
@@ -149,6 +187,165 @@
       return min + rng() * (max - min);
     }
 
+    function makeTextureRng(seedValue) {
+      let seed = seedValue >>> 0;
+      return function () {
+        seed = (seed * 1103515245 + 12345) >>> 0;
+        return seed / 4294967296;
+      };
+    }
+
+    function createCanvasTexture(size, repeatX, repeatY, paint) {
+      const textureCanvas = document.createElement("canvas");
+      textureCanvas.width = size;
+      textureCanvas.height = size;
+      const context = textureCanvas.getContext("2d");
+      paint(context, size);
+
+      const texture = new THREE.CanvasTexture(textureCanvas);
+      texture.wrapS = THREE.RepeatWrapping;
+      texture.wrapT = THREE.RepeatWrapping;
+      texture.repeat.set(repeatX, repeatY);
+      texture.anisotropy = 8;
+      texture.needsUpdate = true;
+      return texture;
+    }
+
+    const groundTexture = createCanvasTexture(256, 10, 10, (context, size) => {
+      const rng = makeTextureRng(18);
+      context.fillStyle = "#4c6f40";
+      context.fillRect(0, 0, size, size);
+      for (let i = 0; i < 1600; i++) {
+        const x = rng() * size;
+        const y = rng() * size;
+        const length = 4 + rng() * 11;
+        const hue = rng() > 0.58 ? "#6f8e48" : "#36592e";
+        context.strokeStyle = hue;
+        context.globalAlpha = 0.16 + rng() * 0.28;
+        context.lineWidth = 0.6 + rng() * 1.2;
+        context.beginPath();
+        context.moveTo(x, y);
+        context.lineTo(x + Math.cos(rng() * Math.PI * 2) * length, y + Math.sin(rng() * Math.PI * 2) * length);
+        context.stroke();
+      }
+      context.globalAlpha = 1;
+    });
+
+    const barkTexture = createCanvasTexture(128, 1, 4, (context, size) => {
+      const rng = makeTextureRng(43);
+      const gradient = context.createLinearGradient(0, 0, size, 0);
+      gradient.addColorStop(0, "#4a2e1f");
+      gradient.addColorStop(0.45, "#6a4630");
+      gradient.addColorStop(1, "#3a2419");
+      context.fillStyle = gradient;
+      context.fillRect(0, 0, size, size);
+      for (let i = 0; i < 90; i++) {
+        const x = rng() * size;
+        context.strokeStyle = rng() > 0.5 ? "#7a563b" : "#2f1d14";
+        context.globalAlpha = 0.38;
+        context.lineWidth = 1 + rng() * 3;
+        context.beginPath();
+        context.moveTo(x, 0);
+        for (let y = 0; y <= size; y += 18) {
+          context.lineTo(x + Math.sin(y * 0.1 + rng() * 5) * 5, y);
+        }
+        context.stroke();
+      }
+      context.globalAlpha = 1;
+    });
+
+    const leafTexture = createCanvasTexture(128, 2, 2, (context, size) => {
+      const rng = makeTextureRng(75);
+      context.fillStyle = "#2f5d33";
+      context.fillRect(0, 0, size, size);
+      for (let i = 0; i < 180; i++) {
+        const x = rng() * size;
+        const y = rng() * size;
+        context.fillStyle = rng() > 0.5 ? "#3f7540" : "#244b2b";
+        context.globalAlpha = 0.16 + rng() * 0.28;
+        context.beginPath();
+        context.ellipse(x, y, 2 + rng() * 7, 0.8 + rng() * 2.8, rng() * Math.PI, 0, Math.PI * 2);
+        context.fill();
+      }
+      context.globalAlpha = 1;
+    });
+
+    const rockTexture = createCanvasTexture(128, 2, 2, (context, size) => {
+      const rng = makeTextureRng(96);
+      context.fillStyle = "#6f7574";
+      context.fillRect(0, 0, size, size);
+      for (let i = 0; i < 450; i++) {
+        const shade = 80 + Math.floor(rng() * 80);
+        context.fillStyle = "rgb(" + shade + "," + (shade + 5) + "," + (shade + 4) + ")";
+        context.globalAlpha = 0.22 + rng() * 0.38;
+        context.fillRect(rng() * size, rng() * size, 1 + rng() * 4, 1 + rng() * 4);
+      }
+      context.globalAlpha = 1;
+    });
+
+    const furTexture = createCanvasTexture(128, 2, 2, (context, size) => {
+      const rng = makeTextureRng(122);
+      context.fillStyle = "#7a4f31";
+      context.fillRect(0, 0, size, size);
+      for (let i = 0; i < 520; i++) {
+        const x = rng() * size;
+        const y = rng() * size;
+        context.strokeStyle = rng() > 0.5 ? "#90613e" : "#58351f";
+        context.globalAlpha = 0.2 + rng() * 0.36;
+        context.lineWidth = 0.7 + rng() * 1.2;
+        context.beginPath();
+        context.moveTo(x, y);
+        context.lineTo(x + 1.5 + rng() * 6, y + 5 + rng() * 11);
+        context.stroke();
+      }
+      context.globalAlpha = 1;
+    });
+
+    function createParticleTexture() {
+      return createCanvasTexture(64, 1, 1, (context, size) => {
+        const gradient = context.createRadialGradient(size * 0.5, size * 0.5, 0, size * 0.5, size * 0.5, size * 0.48);
+        gradient.addColorStop(0, "rgba(255,255,230,1)");
+        gradient.addColorStop(0.25, "rgba(255,190,80,0.9)");
+        gradient.addColorStop(0.65, "rgba(255,92,34,0.35)");
+        gradient.addColorStop(1, "rgba(255,92,34,0)");
+        context.fillStyle = gradient;
+        context.fillRect(0, 0, size, size);
+      });
+    }
+
+    const waterTexture = createCanvasTexture(256, 3, 18, (context, size) => {
+      const rng = makeTextureRng(222);
+      const gradient = context.createLinearGradient(0, 0, size, size);
+      gradient.addColorStop(0, "#1e6f8f");
+      gradient.addColorStop(0.42, "#2586aa");
+      gradient.addColorStop(0.72, "#54bfd0");
+      gradient.addColorStop(1, "#b5fbf0");
+      context.fillStyle = gradient;
+      context.fillRect(0, 0, size, size);
+      for (let i = 0; i < 170; i++) {
+        const y = rng() * size;
+        context.strokeStyle = rng() > 0.5 ? "rgba(230,255,255,0.62)" : "rgba(12,57,86,0.34)";
+        context.lineWidth = 0.5 + rng() * 2.2;
+        context.beginPath();
+        context.moveTo(rng() * size * 0.2, y);
+        context.bezierCurveTo(
+          size * 0.25 + rng() * size * 0.2,
+          y + rng() * 14 - 7,
+          size * 0.6 + rng() * size * 0.2,
+          y + rng() * 14 - 7,
+          size,
+          y + rng() * 16 - 8
+        );
+        context.stroke();
+      }
+      context.globalAlpha = 0.28;
+      context.fillStyle = "#06304f";
+      for (let i = 0; i < 40; i++) {
+        context.fillRect(rng() * size, rng() * size, 1 + rng() * 6, 18 + rng() * 58);
+      }
+      context.globalAlpha = 1;
+    });
+
     const terrainBaseOffset = -0.05;
     const CHUNK_SIZE = 24;
     const CHUNK_HALF = CHUNK_SIZE * 0.5;
@@ -159,38 +356,71 @@
 
     const trunkMaterial = new THREE.MeshStandardMaterial({
       color: "#5b3d29",
+      map: barkTexture,
+      bumpMap: barkTexture,
+      bumpScale: 0.055,
       roughness: 0.96,
       metalness: 0.01
     });
     const leafMaterial = new THREE.MeshStandardMaterial({
       color: "#2f5d33",
+      map: leafTexture,
       roughness: 0.86,
       metalness: 0.02
     });
     const leafMaterialDark = new THREE.MeshStandardMaterial({
       color: "#244b2b",
+      map: leafTexture,
       roughness: 0.9,
       metalness: 0.01
     });
     const rockMaterial = new THREE.MeshStandardMaterial({
       color: "#6f7574",
+      map: rockTexture,
+      bumpMap: rockTexture,
+      bumpScale: 0.05,
       roughness: 0.95,
       metalness: 0.03
     });
     const weedMaterial = new THREE.MeshStandardMaterial({
       color: "#3b6e31",
+      map: leafTexture,
       roughness: 0.94,
       metalness: 0.01
     });
     const groundMaterial = new THREE.MeshStandardMaterial({
       color: "#4c6f40",
+      map: groundTexture,
+      bumpMap: groundTexture,
+      bumpScale: 0.075,
       roughness: 0.95,
       metalness: 0.02
     });
+    const waterMaterial = new THREE.MeshStandardMaterial({
+      color: "#2f9fbd",
+      map: waterTexture,
+      bumpMap: waterTexture,
+      bumpScale: 0.065,
+      transparent: true,
+      opacity: 0.82,
+      depthWrite: false,
+      roughness: 0.12,
+      metalness: 0.02,
+      side: THREE.DoubleSide
+    });
+    const riverStoneMaterial = new THREE.MeshStandardMaterial({
+      color: "#5b6563",
+      map: rockTexture,
+      bumpMap: rockTexture,
+      bumpScale: 0.08,
+      roughness: 0.86,
+      metalness: 0.04
+    });
 
     const trunkGeometry = new THREE.CylinderBufferGeometry(0.16, 0.23, 1, 10);
-    const leafConeGeometry = new THREE.ConeBufferGeometry(1, 2.2, 12);
-    const sideLeafGeometry = new THREE.SphereBufferGeometry(0.56, 12, 10);
+    const coniferLayerGeometry = new THREE.ConeBufferGeometry(1, 1.25, 14);
+    const coniferTopGeometry = new THREE.ConeBufferGeometry(0.7, 1.45, 14);
+    const branchGeometry = new THREE.CylinderBufferGeometry(0.025, 0.055, 1, 6);
     const weedBladeGeometry = new THREE.CylinderBufferGeometry(0.008, 0.021, 0.34, 5);
     const rockGeometry = new THREE.DodecahedronBufferGeometry(0.52, 0);
 
@@ -201,71 +431,85 @@
     let activeChunkX = Number.NaN;
     let activeChunkZ = Number.NaN;
 
-    function createTree(scale, rng, broadleafFactor) {
+    function createTree(scale, rng, treeVariation) {
       const tree = new THREE.Group();
-      const trunkHeight = rangeFromRng(rng, 1.9, 3.5) * scale;
+      const trunkHeight = rangeFromRng(rng, 2.8, 4.9) * scale;
+      const trunkLeanX = rangeFromRng(rng, -0.08, 0.08);
+      const trunkLeanZ = rangeFromRng(rng, -0.08, 0.08);
 
       const trunk = markShadow(new THREE.Mesh(trunkGeometry, trunkMaterial));
       trunk.scale.set(
-        rangeFromRng(rng, 0.88, 1.2) * scale,
+        rangeFromRng(rng, 0.72, 0.98) * scale,
         trunkHeight,
-        rangeFromRng(rng, 0.88, 1.2) * scale
+        rangeFromRng(rng, 0.72, 0.98) * scale
       );
       trunk.position.y = trunkHeight * 0.5;
+      trunk.rotation.x = trunkLeanX;
+      trunk.rotation.z = trunkLeanZ;
       tree.add(trunk);
 
-      if (broadleafFactor < 0.4) {
-        const crownCount = 3 + (rng() > 0.56 ? 1 : 0);
-        for (let i = 0; i < crownCount; i++) {
-          const crown = markShadow(new THREE.Mesh(sideLeafGeometry, i === crownCount - 1 ? leafMaterialDark : leafMaterial));
-          const crownScale = rangeFromRng(rng, 0.98, 1.38) * scale;
-          crown.scale.set(
-            crownScale * rangeFromRng(rng, 0.9, 1.08),
-            crownScale * rangeFromRng(rng, 0.72, 0.98),
-            crownScale * rangeFromRng(rng, 0.9, 1.08)
-          );
-          crown.position.set(
-            rangeFromRng(rng, -0.33, 0.33) * scale,
-            trunkHeight * rangeFromRng(rng, 0.76, 1.08),
-            rangeFromRng(rng, -0.33, 0.33) * scale
-          );
-          crown.castShadow = false;
-          tree.add(crown);
-        }
-      } else {
-        const layers = 3 + (rng() > 0.55 ? 1 : 0);
-        for (let i = 0; i < layers; i++) {
-          const leaf = markShadow(new THREE.Mesh(
-            leafConeGeometry,
-            i === layers - 1 ? leafMaterialDark : leafMaterial
-          ));
-          const layerScale = (1.2 - i * 0.22) * scale * rangeFromRng(rng, 0.88, 1.08);
-          leaf.scale.set(layerScale, layerScale * rangeFromRng(rng, 0.9, 1.12), layerScale);
-          leaf.position.y = trunkHeight * 0.62 + i * (0.66 * scale);
-          leaf.position.x = rangeFromRng(rng, -0.05, 0.05) * scale;
-          leaf.position.z = rangeFromRng(rng, -0.05, 0.05) * scale;
-          leaf.castShadow = false;
-          tree.add(leaf);
-        }
+      const foliageStart = trunkHeight * rangeFromRng(rng, 0.32, 0.42);
+      const layerCount = 6 + Math.floor(rng() * 3);
+      const branchAxis = new THREE.Vector3(0, 1, 0);
+      const wideTree = treeVariation > 0.55;
 
-        const sideLeaves = 1 + (rng() > 0.35 ? 1 : 0);
-        for (let i = 0; i < sideLeaves; i++) {
-          const leafBall = markShadow(new THREE.Mesh(sideLeafGeometry, leafMaterialDark));
-          leafBall.scale.set(
-            rangeFromRng(rng, 0.7, 1.05) * scale,
-            rangeFromRng(rng, 0.6, 0.95) * scale,
-            rangeFromRng(rng, 0.7, 1.05) * scale
-          );
-          const sideAngle = rangeFromRng(rng, 0, Math.PI * 2);
-          const sideRadius = rangeFromRng(rng, 0.22, 0.42) * scale;
-          leafBall.position.set(
-            Math.cos(sideAngle) * sideRadius,
-            trunkHeight * rangeFromRng(rng, 0.75, 0.98),
-            Math.sin(sideAngle) * sideRadius
-          );
-          leafBall.castShadow = false;
-          tree.add(leafBall);
+      for (let i = 0; i < layerCount; i++) {
+        const level = i / Math.max(layerCount - 1, 1);
+        const layer = markShadow(new THREE.Mesh(
+          coniferLayerGeometry,
+          i > layerCount - 3 ? leafMaterialDark : leafMaterial
+        ));
+        const taper = wideTree ? 1.18 - level * 0.78 : 0.96 - level * 0.62;
+        const layerRadius = Math.max(0.18, taper) * scale * rangeFromRng(rng, 0.86, 1.12);
+        const layerHeight = rangeFromRng(rng, 0.75, 1.05) * scale * (1.02 - level * 0.18);
+        layer.scale.set(
+          layerRadius * rangeFromRng(rng, 0.92, 1.08),
+          layerHeight,
+          layerRadius * rangeFromRng(rng, 0.92, 1.08)
+        );
+        layer.position.set(
+          rangeFromRng(rng, -0.08, 0.08) * scale,
+          foliageStart + level * trunkHeight * 0.58,
+          rangeFromRng(rng, -0.08, 0.08) * scale
+        );
+        layer.rotation.y = rangeFromRng(rng, 0, Math.PI * 2);
+        layer.castShadow = false;
+        layer.receiveShadow = true;
+        tree.add(layer);
+
+        if (i < layerCount - 2 && i % 2 === 0) {
+          const branchCount = 4;
+          for (let b = 0; b < branchCount; b++) {
+            const angle = (b / branchCount) * Math.PI * 2 + rangeFromRng(rng, -0.25, 0.25);
+            const branchLength = layerRadius * rangeFromRng(rng, 0.55, 0.84);
+            const direction = new THREE.Vector3(
+              Math.cos(angle) * branchLength,
+              -rangeFromRng(rng, 0.16, 0.34) * scale,
+              Math.sin(angle) * branchLength
+            );
+            const branch = markShadow(new THREE.Mesh(branchGeometry, trunkMaterial));
+            branch.scale.set(0.65 * scale, direction.length(), 0.65 * scale);
+            branch.position.set(direction.x * 0.5, layer.position.y - layerHeight * 0.18, direction.z * 0.5);
+            branch.quaternion.setFromUnitVectors(branchAxis, direction.clone().normalize());
+            tree.add(branch);
+          }
         }
+      }
+
+      const top = markShadow(new THREE.Mesh(coniferTopGeometry, leafMaterialDark));
+      const topScale = rangeFromRng(rng, 0.58, 0.82) * scale;
+      top.scale.set(topScale, rangeFromRng(rng, 0.8, 1.08) * scale, topScale);
+      top.position.y = trunkHeight * rangeFromRng(rng, 0.9, 1.02);
+      top.rotation.y = rangeFromRng(rng, 0, Math.PI * 2);
+      top.castShadow = false;
+      tree.add(top);
+
+      if (rng() > 0.62) {
+        const stumpScar = markShadow(new THREE.Mesh(rockGeometry, trunkMaterial));
+        stumpScar.scale.set(0.08 * scale, 0.035 * scale, 0.12 * scale);
+        stumpScar.position.set(0.13 * scale, trunkHeight * rangeFromRng(rng, 0.18, 0.36), 0.11 * scale);
+        stumpScar.rotation.set(rangeFromRng(rng, 0, Math.PI), rangeFromRng(rng, 0, Math.PI), rangeFromRng(rng, 0, Math.PI));
+        tree.add(stumpScar);
       }
 
       return tree;
@@ -279,6 +523,21 @@
         rangeFromRng(rng, 0.82, 1.18) * scale
       );
       return rock;
+    }
+
+    function createRiverStone(scale, rng, submerged) {
+      const stone = markShadow(new THREE.Mesh(rockGeometry, riverStoneMaterial));
+      stone.scale.set(
+        rangeFromRng(rng, 0.75, 1.55) * scale,
+        rangeFromRng(rng, submerged ? 0.18 : 0.28, submerged ? 0.42 : 0.62) * scale,
+        rangeFromRng(rng, 0.62, 1.25) * scale
+      );
+      stone.rotation.set(
+        rangeFromRng(rng, -0.2, 0.35),
+        rangeFromRng(rng, 0, Math.PI * 2),
+        rangeFromRng(rng, -0.25, 0.25)
+      );
+      return stone;
     }
 
     function createWeedPatch(scale, rng) {
@@ -350,6 +609,72 @@
       return groundMesh;
     }
 
+    function getRiverWaterHeight(x) {
+      const centerRiverZ = getRiverCenterZ(x);
+      return getGroundHeight(x, centerRiverZ) + terrainBaseOffset + RIVER_WATER_DEPTH;
+    }
+
+    function createRiverChunk(chunkX, chunkZ) {
+      const centerX = chunkX * CHUNK_SIZE;
+      const centerZ = chunkZ * CHUNK_SIZE;
+      const minX = centerX - CHUNK_HALF;
+      const maxX = centerX + CHUNK_HALF;
+      const minZ = centerZ - CHUNK_HALF - RIVER_HALF_WIDTH - 1;
+      const maxZ = centerZ + CHUNK_HALF + RIVER_HALF_WIDTH + 1;
+      let riverMinZ = Infinity;
+      let riverMaxZ = -Infinity;
+
+      for (let i = 0; i <= 8; i++) {
+        const x = minX + ((maxX - minX) * i) / 8;
+        const z = getRiverCenterZ(x);
+        riverMinZ = Math.min(riverMinZ, z);
+        riverMaxZ = Math.max(riverMaxZ, z);
+      }
+
+      if (riverMaxZ < minZ || riverMinZ > maxZ) {
+        return null;
+      }
+
+      const positions = [];
+      const uvs = [];
+      const indices = [];
+      for (let i = 0; i <= RIVER_SEGMENTS; i++) {
+        const x = minX + ((maxX - minX) * i) / RIVER_SEGMENTS;
+        const centerRiverZ = getRiverCenterZ(x);
+        const nextRiverZ = getRiverCenterZ(x + 0.5);
+        const prevRiverZ = getRiverCenterZ(x - 0.5);
+        const slope = nextRiverZ - prevRiverZ;
+        const tangentLength = Math.sqrt(1 + slope * slope);
+        const normalX = -slope / tangentLength;
+        const normalZ = 1 / tangentLength;
+        const waterY = getRiverWaterHeight(x);
+        const localWidth = RIVER_HALF_WIDTH * (0.92 + Math.sin(x * 0.17) * 0.07 + Math.sin(x * 0.043 + chunkZ) * 0.05);
+
+        for (let side = -1; side <= 1; side += 2) {
+          const edgeX = x + normalX * localWidth * side;
+          const edgeZ = centerRiverZ + normalZ * localWidth * side;
+          positions.push(edgeX, waterY, edgeZ);
+          uvs.push(side < 0 ? 0 : 1, i / RIVER_SEGMENTS);
+        }
+
+        if (i < RIVER_SEGMENTS) {
+          const base = i * 2;
+          indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+        }
+      }
+
+      const geometry = new THREE.BufferGeometry();
+      geometry.addAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+      geometry.addAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+      geometry.setIndex(indices);
+      geometry.computeVertexNormals();
+
+      const riverMesh = new THREE.Mesh(geometry, waterMaterial);
+      riverMesh.name = "Flowing procedural river";
+      riverMesh.renderOrder = 1;
+      return riverMesh;
+    }
+
     function chunkKey(chunkX, chunkZ) {
       return chunkX + "," + chunkZ;
     }
@@ -359,6 +684,11 @@
       const groundMesh = createGroundChunk(chunkX, chunkZ);
       chunk.add(groundMesh);
       chunk.userData.groundMesh = groundMesh;
+      const riverMesh = createRiverChunk(chunkX, chunkZ);
+      if (riverMesh) {
+        chunk.add(riverMesh);
+        chunk.userData.riverMesh = riverMesh;
+      }
       chunk.userData.chunkX = chunkX;
       chunk.userData.chunkZ = chunkZ;
       chunk.userData.colliders = [];
@@ -367,6 +697,7 @@
       const treeCount = 7 + Math.floor(countRng() * 5);
       const rockCount = 3 + Math.floor(countRng() * 4);
       const weedCount = 16 + Math.floor(countRng() * 10);
+      const riverStoneCount = 7 + Math.floor(countRng() * 6);
 
       const centerX = chunkX * CHUNK_SIZE;
       const centerZ = chunkZ * CHUNK_SIZE;
@@ -380,7 +711,7 @@
         const distToSpawnSq =
           (worldX - spawnBlockX) * (worldX - spawnBlockX) +
           (worldZ - spawnBlockZ) * (worldZ - spawnBlockZ);
-        if (distToSpawnSq < 9) {
+        if (distToSpawnSq < 9 || isInRiverOrBank(worldX, worldZ, 0.7)) {
           continue;
         }
         const treeScale = rangeFromRng(rng, 0.76, 1.4);
@@ -405,7 +736,7 @@
         const distToSpawnSq =
           (worldX - spawnBlockX) * (worldX - spawnBlockX) +
           (worldZ - spawnBlockZ) * (worldZ - spawnBlockZ);
-        if (distToSpawnSq < 7.84) {
+        if (distToSpawnSq < 7.84 || Math.abs(getRiverDistance(worldX, worldZ)) < RIVER_HALF_WIDTH + 0.55) {
           continue;
         }
         const rockScale = rangeFromRng(rng, 0.5, 1.5);
@@ -429,13 +760,63 @@
         });
       }
 
+      for (let i = 0; i < riverStoneCount; i++) {
+        const rng = makeChunkRng(chunkX, chunkZ, i, 37);
+        const baseX = centerX + rangeFromRng(rng, -CHUNK_HALF + 0.8, CHUNK_HALF - 0.8);
+        const centerRiverZ = getRiverCenterZ(baseX);
+        const slope = getRiverCenterZ(baseX + 0.5) - getRiverCenterZ(baseX - 0.5);
+        const tangentLength = Math.sqrt(1 + slope * slope);
+        const normalX = -slope / tangentLength;
+        const normalZ = 1 / tangentLength;
+        const side = rng() > 0.5 ? 1 : -1;
+        const submerged = rng() > 0.34;
+        const lateral = submerged
+          ? rangeFromRng(rng, -RIVER_HALF_WIDTH * 0.68, RIVER_HALF_WIDTH * 0.68)
+          : side * rangeFromRng(rng, RIVER_HALF_WIDTH * 0.88, RIVER_HALF_WIDTH + 1.35);
+        const worldX = baseX + normalX * lateral;
+        const worldZ = centerRiverZ + normalZ * lateral;
+        const insideChunk =
+          worldX > centerX - CHUNK_HALF + 0.3 &&
+          worldX < centerX + CHUNK_HALF - 0.3 &&
+          worldZ > centerZ - CHUNK_HALF + 0.3 &&
+          worldZ < centerZ + CHUNK_HALF - 0.3;
+        const distToSpawnSq =
+          (worldX - spawnBlockX) * (worldX - spawnBlockX) +
+          (worldZ - spawnBlockZ) * (worldZ - spawnBlockZ);
+        if (!insideChunk || distToSpawnSq < 6.25) {
+          continue;
+        }
+
+        const stoneScale = rangeFromRng(rng, submerged ? 0.42 : 0.56, submerged ? 1.02 : 1.28);
+        const riverStone = createRiverStone(stoneScale, rng, submerged);
+        const groundY = getGroundHeight(worldX, worldZ) + terrainBaseOffset;
+        const waterY = getRiverWaterHeight(worldX);
+        riverStone.position.set(
+          worldX,
+          submerged ? waterY - rangeFromRng(rng, 0.05, 0.16) : groundY + riverStone.scale.y * 0.16,
+          worldZ
+        );
+        chunk.add(riverStone);
+
+        if (!submerged || stoneScale > 0.78) {
+          chunk.userData.colliders.push({
+            x: worldX,
+            z: worldZ,
+            radius: 0.28 * stoneScale
+          });
+        }
+      }
+
       for (let i = 0; i < weedCount; i++) {
         const rng = makeChunkRng(chunkX, chunkZ, i, 31);
         const localX = rangeFromRng(rng, -CHUNK_HALF + 0.6, CHUNK_HALF - 0.6);
         const localZ = rangeFromRng(rng, -CHUNK_HALF + 0.6, CHUNK_HALF - 0.6);
         const worldX = centerX + localX;
         const worldZ = centerZ + localZ;
-        if (Math.abs(worldX) < 1.5 && Math.abs(worldZ) < 1.5) {
+        if (
+          (Math.abs(worldX) < 1.5 && Math.abs(worldZ) < 1.5) ||
+          Math.abs(getRiverDistance(worldX, worldZ)) < RIVER_HALF_WIDTH + 0.25
+        ) {
           continue;
         }
         const weedPatch = createWeedPatch(rangeFromRng(rng, 0.7, 1.3), rng);
@@ -482,6 +863,9 @@
           scene.remove(chunk);
           if (chunk.userData.groundMesh && chunk.userData.groundMesh.geometry) {
             chunk.userData.groundMesh.geometry.dispose();
+          }
+          if (chunk.userData.riverMesh && chunk.userData.riverMesh.geometry) {
+            chunk.userData.riverMesh.geometry.dispose();
           }
           worldChunks.delete(key);
           worldChanged = true;
@@ -537,6 +921,9 @@
 
     const furMaterial = new THREE.MeshStandardMaterial({
       color: "#7a4f31",
+      map: furTexture,
+      bumpMap: furTexture,
+      bumpScale: 0.045,
       roughness: 0.88,
       metalness: 0.03
     });
@@ -777,6 +1164,156 @@
     bear.position.y = bearBaseY + getGroundHeight(bear.position.x, bear.position.z) + terrainBaseOffset;
     updateWorldAround(bear.position.x, bear.position.z);
 
+    const campfirePosition = new THREE.Vector3(
+      2.65,
+      getGroundHeight(2.65, 2.35) + terrainBaseOffset + 0.02,
+      2.35
+    );
+    const externalCampfire = new THREE.Group();
+    externalCampfire.name = "External OBJ Campfire";
+    externalCampfire.position.copy(campfirePosition);
+    scene.add(externalCampfire);
+
+    const campfireFlameMaterial = new THREE.MeshBasicMaterial({
+      color: "#ff9b30",
+      transparent: true,
+      opacity: 0.82,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+    const campfireMaterials = {
+      log: new THREE.MeshStandardMaterial({
+        color: "#6b4328",
+        map: barkTexture,
+        bumpMap: barkTexture,
+        bumpScale: 0.05,
+        roughness: 0.9,
+        metalness: 0.02
+      }),
+      ember: new THREE.MeshStandardMaterial({
+        color: "#d86a20",
+        emissive: "#ff4d1c",
+        emissiveIntensity: 0.85,
+        roughness: 0.58,
+        metalness: 0.02
+      }),
+      flame: campfireFlameMaterial,
+      default: rockMaterial
+    };
+
+    const campfireLight = new THREE.PointLight("#ff8a30", 1.25, 8, 2);
+    campfireLight.position.set(campfirePosition.x, campfirePosition.y + 0.78, campfirePosition.z);
+    scene.add(campfireLight);
+
+    function removeChildren(object) {
+      while (object.children.length > 0) {
+        object.remove(object.children[0]);
+      }
+    }
+
+    function addExternalCampfireModel(objText) {
+      if (!objText || !THREE.SimpleOBJLoader) {
+        return;
+      }
+
+      removeChildren(externalCampfire);
+      const loader = new THREE.SimpleOBJLoader();
+      const model = loader.parse(objText, campfireMaterials);
+      model.name = "Loaded campfire.obj";
+      model.scale.set(1.05, 1.05, 1.05);
+      model.rotation.y = Math.PI * 0.18;
+      model.traverse((child) => {
+        if (child.isMesh) {
+          child.castShadow = true;
+          child.receiveShadow = true;
+        }
+      });
+      externalCampfire.add(model);
+    }
+
+    function loadExternalCampfire() {
+      const fallbackObj = window.BEAR_CAMPFIRE_OBJ;
+      if (window.fetch && window.location.protocol !== "file:") {
+        fetch("assets/campfire.obj")
+          .then((response) => response.ok ? response.text() : Promise.reject(new Error("OBJ not available")))
+          .then(addExternalCampfireModel)
+          .catch(() => addExternalCampfireModel(fallbackObj));
+      } else {
+        addExternalCampfireModel(fallbackObj);
+      }
+    }
+    loadExternalCampfire();
+
+    const sparkTexture = createParticleTexture();
+    const sparkCount = 180;
+    const sparkPositions = new Float32Array(sparkCount * 3);
+    const sparkVelocities = [];
+    const sparkLife = [];
+    const sparkMaxLife = [];
+    const sparkRng = makeTextureRng(909);
+    const sparkGeometry = new THREE.BufferGeometry();
+    sparkGeometry.addAttribute("position", new THREE.BufferAttribute(sparkPositions, 3));
+    const sparkMaterial = new THREE.PointsMaterial({
+      color: "#ffbf5a",
+      size: 0.11,
+      map: sparkTexture,
+      transparent: true,
+      opacity: 0.86,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending
+    });
+    const sparks = new THREE.Points(sparkGeometry, sparkMaterial);
+    sparks.name = "Fire spark particle system";
+    sparks.frustumCulled = false;
+    sparks.position.copy(campfirePosition);
+    scene.add(sparks);
+
+    function resetSpark(index, warmStart) {
+      const angle = sparkRng() * Math.PI * 2;
+      const radius = sparkRng() * 0.25;
+      const baseIndex = index * 3;
+      sparkPositions[baseIndex] = Math.cos(angle) * radius;
+      sparkPositions[baseIndex + 1] = 0.28 + (warmStart ? sparkRng() * 1.1 : 0);
+      sparkPositions[baseIndex + 2] = Math.sin(angle) * radius;
+      sparkVelocities[index] = {
+        x: Math.cos(angle) * (0.05 + sparkRng() * 0.18),
+        y: 0.75 + sparkRng() * 1.35,
+        z: Math.sin(angle) * (0.05 + sparkRng() * 0.18)
+      };
+      sparkMaxLife[index] = 0.8 + sparkRng() * 1.2;
+      sparkLife[index] = warmStart ? sparkRng() * sparkMaxLife[index] : sparkMaxLife[index];
+    }
+
+    for (let i = 0; i < sparkCount; i++) {
+      resetSpark(i, true);
+    }
+
+    function updateSparks(delta, time) {
+      sparks.visible = settings.showParticles && settings.showExternalModel;
+      if (!sparks.visible) {
+        return;
+      }
+
+      const windX = Math.sin(time * 0.73) * 0.12;
+      const windZ = Math.cos(time * 0.61) * 0.1;
+      for (let i = 0; i < sparkCount; i++) {
+        const baseIndex = i * 3;
+        sparkLife[i] -= delta;
+        if (sparkLife[i] <= 0 || sparkPositions[baseIndex + 1] > 2.4) {
+          resetSpark(i, false);
+          continue;
+        }
+
+        const ageRatio = 1 - sparkLife[i] / sparkMaxLife[i];
+        sparkPositions[baseIndex] += (sparkVelocities[i].x + windX * ageRatio) * delta;
+        sparkPositions[baseIndex + 1] += sparkVelocities[i].y * delta;
+        sparkPositions[baseIndex + 2] += (sparkVelocities[i].z + windZ * ageRatio) * delta;
+        sparkVelocities[i].y -= 0.92 * delta;
+      }
+      sparkGeometry.attributes.position.needsUpdate = true;
+    }
+
     const settings = {
       background: "#a8c3d7",
       furColor: "#7a4f31",
@@ -786,7 +1323,11 @@
       turnSpeed: 2.8,
       cameraMinDistance: 1.6,
       cameraMaxDistance: 22,
-      autoOrbit: false
+      autoOrbit: false,
+      clickToMove: true,
+      showExternalModel: true,
+      showParticles: true,
+      fireLight: 1.25
     };
 
     const gui = new dat.GUI({ width: 280 });
@@ -815,6 +1356,10 @@
       controls.autoRotate = value;
       controls.autoRotateSpeed = 1.15;
     });
+    gui.add(settings, "clickToMove").name("Click To Move");
+    gui.add(settings, "showExternalModel").name("External Model");
+    gui.add(settings, "showParticles").name("Particles");
+    gui.add(settings, "fireLight", 0, 3, 0.05).name("Fire Light");
 
     function setAction(nextAction) {
       settings.action = nextAction;
@@ -844,9 +1389,82 @@
       camera.position.copy(controls.target).addScaledVector(offset, nextDistance);
     }
 
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    let clickMoveTarget = null;
+    const targetMarker = new THREE.Mesh(
+      new THREE.RingBufferGeometry(0.28, 0.42, 36),
+      new THREE.MeshBasicMaterial({
+        color: "#ffe07a",
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      })
+    );
+    targetMarker.rotation.x = -Math.PI * 0.5;
+    targetMarker.visible = false;
+    scene.add(targetMarker);
+
+    function clearMoveTarget() {
+      clickMoveTarget = null;
+      targetMarker.visible = false;
+    }
+
+    function collectGroundMeshes() {
+      const groundMeshes = [];
+      for (const chunk of worldChunks.values()) {
+        if (chunk.userData.groundMesh) {
+          groundMeshes.push(chunk.userData.groundMesh);
+        }
+      }
+      return groundMeshes;
+    }
+
+    function normalizeAngle(angle) {
+      return Math.atan2(Math.sin(angle), Math.cos(angle));
+    }
+
+    function clamp(value, min, max) {
+      return Math.max(min, Math.min(max, value));
+    }
+
+    renderer.domElement.addEventListener("click", (event) => {
+      if (!settings.clickToMove || event.button !== 0) {
+        return;
+      }
+
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+
+      const hits = raycaster.intersectObjects(collectGroundMeshes(), false);
+      if (hits.length === 0) {
+        return;
+      }
+
+      clickMoveTarget = hits[0].point.clone();
+      targetMarker.position.set(clickMoveTarget.x, clickMoveTarget.y + 0.035, clickMoveTarget.z);
+      targetMarker.visible = true;
+    });
+
     window.addEventListener("keydown", (event) => {
       const key = event.key.toLowerCase();
       keys[key] = true;
+
+      if (
+        key === "w" ||
+        key === "a" ||
+        key === "s" ||
+        key === "d" ||
+        key === "arrowup" ||
+        key === "arrowdown" ||
+        key === "arrowleft" ||
+        key === "arrowright"
+      ) {
+        clearMoveTarget();
+      }
 
       if (
         key === " " ||
@@ -892,14 +1510,32 @@
         bear.rotation.y += turnInput * settings.turnSpeed * delta;
       }
 
-      const moving = forwardInput !== 0;
-      if (moving) {
+      let moving = forwardInput !== 0;
+      if (forwardInput !== 0) {
         const step = forwardInput * settings.moveSpeed * delta;
         const targetX = bear.position.x + Math.sin(bear.rotation.y) * step;
         const targetZ = bear.position.z + Math.cos(bear.rotation.y) * step;
         const resolvedMove = resolveSolidCollision(targetX, targetZ);
         bear.position.x = resolvedMove.x;
         bear.position.z = resolvedMove.z;
+      } else if (clickMoveTarget) {
+        const dx = clickMoveTarget.x - bear.position.x;
+        const dz = clickMoveTarget.z - bear.position.z;
+        const distance = Math.sqrt(dx * dx + dz * dz);
+        if (distance < 0.18) {
+          clearMoveTarget();
+        } else {
+          moving = true;
+          const desiredRotation = Math.atan2(dx, dz);
+          const rotationDelta = normalizeAngle(desiredRotation - bear.rotation.y);
+          bear.rotation.y += clamp(rotationDelta, -settings.turnSpeed * delta, settings.turnSpeed * delta);
+          const step = Math.min(distance, settings.moveSpeed * delta);
+          const targetX = bear.position.x + Math.sin(bear.rotation.y) * step;
+          const targetZ = bear.position.z + Math.cos(bear.rotation.y) * step;
+          const resolvedMove = resolveSolidCollision(targetX, targetZ);
+          bear.position.x = resolvedMove.x;
+          bear.position.z = resolvedMove.z;
+        }
       }
       updateWorldAround(bear.position.x, bear.position.z);
       const settledPos = resolveSolidCollision(bear.position.x, bear.position.z);
@@ -922,6 +1558,14 @@
         lightTarget.position.z + keyLightOffset.z
       );
       keyLight.target.updateMatrixWorld();
+
+      externalCampfire.visible = settings.showExternalModel;
+      campfireLight.visible = settings.showExternalModel;
+      campfireLight.intensity = settings.fireLight * (0.82 + Math.sin(t * 8.5) * 0.12 + Math.sin(t * 17.1) * 0.06);
+      campfireFlameMaterial.opacity = settings.showExternalModel ? 0.72 + Math.sin(t * 10.8) * 0.12 : 0;
+      updateSparks(delta, t);
+      waterTexture.offset.y = -t * 0.22;
+      waterTexture.offset.x = Math.sin(t * 0.45) * 0.035;
 
       walkPhase += delta * (moving ? 8.2 : 2.4);
       const breath = Math.sin(t * 2.1) * 0.03;
