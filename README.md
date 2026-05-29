@@ -1,4 +1,4 @@
-# three.js-bear
+﻿# three.js-bear
 
 Interactive 3D bear demo built with Three.js.
 
@@ -9,10 +9,7 @@ system for fire sparks.
 
 ## Run locally
 
-Open `BEAR.html` in a browser.
-
-For the strict external OBJ loading path, run a small local server and open the
-served page:
+For best compatibility, run with a local static server:
 
 ```bash
 python -m http.server 8000
@@ -20,8 +17,8 @@ python -m http.server 8000
 
 Then visit `http://localhost:8000/BEAR.html`.
 
-The page also includes an external JavaScript fallback for the campfire model,
-so it still works when opened directly from disk.
+You can still open `BEAR.html` directly from disk, and the page includes an
+external JavaScript fallback for the campfire model.
 
 ## Preview
 
@@ -44,6 +41,8 @@ so it still works when opened directly from disk.
 - `Q` / `E`: Camera zoom
 - Mouse drag: Orbit camera
 - Mouse click on ground: Move bear to target
+
+Tip: click once on the page before using keyboard controls so the browser focuses the scene.
 
 ## Evaluation checklist
 
